@@ -111,7 +111,7 @@ def impolgrid(siz: typing.Union[int, np.ndarray, list], zmax: float, width: floa
     isLINEAR = np.isinf(R)
 
     if not isLINEAR and not noWidth:
-        logging.warning('MUST:impolgrid', 'The parameter WIDTH is ignored with a convex array.')
+        logging.warning('MUST:impolgrid %s', 'The parameter WIDTH is ignored with a convex array.')
 
     #%-- Origo (x0,z0)
     #% x0 = 0;
