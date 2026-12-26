@@ -26,3 +26,31 @@ def test_simus_rf2iq_bmode_pipeline():
     img = pymust.bmode(iq)
     assert img.shape == rf.shape
     assert img.dtype == np.uint8
+
+
+def test_simus3_multiple_plane_waves():
+    positions = np.linspace(-0.45e-3, 0.45e-3, 4)
+    xe, ye = np.meshgrid(positions, positions)
+    param = pymust.utils.Param(
+        fc=3e6,
+        c=1540,
+        elements=np.array([xe.ravel(), ye.ravel()]),
+        width=0.25e-3,
+        height=0.25e-3,
+        # Vary receive delays along y so opposite x tilts share the same time grid.
+        RXdelay=np.repeat(np.arange(4) * 50e-9, 4).reshape(1, -1),
+    )
+    delays = np.array([xe.ravel(), -xe.ravel()]) * np.sin(np.pi / 12) / param.c
+    delays -= delays.min(axis=1, keepdims=True)
+
+    x = np.array([2.2e-3])
+    y = np.array([1.5e-3])
+    z = np.array([25e-3])
+    rc = np.ones(1)
+    rf, _ = pymust.simus3(x, y, z, rc, delays, param.copy())
+    first, _ = pymust.simus3(x, y, z, rc, delays[:1], param.copy())
+    second, _ = pymust.simus3(x, y, z, rc, delays[1:], param.copy())
+
+    expected = first + second
+    assert np.isfinite(rf).all()
+    np.testing.assert_allclose(rf, expected, rtol=0, atol=5e-5 * np.max(np.abs(expected)))
