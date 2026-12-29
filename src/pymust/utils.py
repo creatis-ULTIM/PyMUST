@@ -1,6 +1,6 @@
 import numpy as np, scipy, scipy.interpolate, multiprocessing, multiprocessing.pool
 from abc import ABC
-import inspect, matplotlib, pickle, os, matplotlib.pyplot as plt, copy
+import inspect, matplotlib, pickle, os, matplotlib.pyplot as plt, copy, warnings
 from collections import deque
 
 
@@ -11,18 +11,23 @@ class dotdict(dict, ABC):
     __setattr__ = dict.__setitem__
     __delattr__ = dict.__delitem__
     def ignoreCaseInFieldNames(self):
-        """Convert all field names to lower case"""
+        """Normalize field names to their canonical casing (case-insensitive aliasing).
+
+        Uses setattr/getattr (not raw dict access) so that on subclasses where a
+        canonical name is backed by a property (e.g. Param's deprecated flat
+        aliases), the value is correctly routed through that property instead of
+        being dropped into an orphaned dict entry.
+        """
         names = self.names
-        todelete =[]
-        for k, v in self.items():
-            if k.lower() in names and k in names:
-                if k.lower() == k:
-                    continue
-                elif names[k] in self:
-                    raise ValueError(f'Repeated key {k}')
-                else:
-                    self[names[k]] = v
-                    todelete.append(k)
+        todelete = []
+        for k in list(self.keys()):
+            canonical = names.get(k.lower())
+            if canonical is None or k == canonical:
+                continue
+            if canonical in self:
+                raise ValueError(f'Repeated key {k}')
+            setattr(self, canonical, self[k])
+            todelete.append(k)
         for k in todelete:
             del self[k]
         return self
@@ -75,76 +80,6 @@ class Options(dotdict):
         idx[-1, 1] = N
         return idx
 
-class Param(dotdict):
-    @property 
-    def names(self):
-        names = {'attenuation','baffle','bandwidth','c','fc',
-            'fnumber','focus','fs','height','kerf','movie','Nelements',
-            'passive','pitch','radius','RXangle','RXdelay'
-            'TXapodization','TXfreqsweep','TXnow','t0','width'}
-        return {n.lower(): n for n in names}
-    
-    def getElementPositions(self):
-        """
-        Returns the position of each piezoelectrical element in the probe.
-        """
-        RadiusOfCurvature = self.radius
-        NumberOfElements = self.Nelements
-
-        if np.isinf(RadiusOfCurvature):
-            #% Linear array
-            xe =  (np.arange(NumberOfElements)-(NumberOfElements-1)/2)*self.pitch
-            ze = np.zeros((1,NumberOfElements))
-            THe = np.zeros_like(ze)
-            h = np.zeros_like(ze)
-        else:
-            #% Convex array
-            chord = 2*RadiusOfCurvature*np.sin(np.arcsin(self.pitch/2/RadiusOfCurvature)*(NumberOfElements-1))
-            h = np.sqrt(RadiusOfCurvature**2-chord**2/4); #% apothem
-            #% https://en.wikipedia.org/wiki/Circular_segment
-            #% THe = angle of the normal to element #e with respect to the z-axis
-            THe = np.linspace(np.arctan2(-chord/2,h),np.arctan2(chord/2,h),NumberOfElements)
-            ze = RadiusOfCurvature*np.cos(THe)
-            xe = RadiusOfCurvature*np.sin(THe)
-            ze = ze-h
-        return xe.reshape((1,-1)), ze.reshape((1,-1)), THe.reshape((1,-1)), h.reshape((1,-1))
-    
-    def getPulseSpectrumFunction(self, FreqSweep = None):
-        if 'TXnow' not in self:
-            self.TXnow = 1
-
-        #-- FREQUENCY SPECTRUM of the transmitted pulse
-        if FreqSweep is None:
-            # We want a windowed sine of width PARAM.TXnow
-            T = self.TXnow /self.fc
-            wc = 2 * np.pi * self.fc
-            pulseSpectrum = lambda w = None: 1j * (mysinc(T * (w - wc) / 2) - mysinc(T * (w + wc) / 2))
-        else:
-            # We want a linear chirp of width PARAM.TXnow
-            # (https://en.wikipedia.org/wiki/Chirp_spectrum#Linear_chirp)
-            T = self.TXnow / self.fc
-            wc = 2 * np.pi * self.fc
-            dw = 2 * np.pi * FreqSweep
-            s2 = lambda w = None: np.multiply(np.sqrt(np.pi * T / dw) * np.exp(- 1j * (w - wc) ** 2 * T / 2 / dw),(fresnelint((dw / 2 + w - wc) / np.sqrt(np.pi * dw / T)) + fresnelint((dw / 2 - w + wc) / np.sqrt(np.pi * dw / T))))
-            pulseSpectrum = lambda w = None: (1j * s2(w) - 1j * s2(- w)) / T
-        return pulseSpectrum
-
-    def getProbeFunction(self):
-        #%-- FREQUENCY RESPONSE of the ensemble PZT + probe
-        #% We want a generalized normal window (6dB-bandwidth = PARAM.bandwidth)
-        #% (https://en.wikipedia.org/wiki/Window_function#Generalized_normal_window)
-        #-- FREQUENCY RESPONSE of the ensemble PZT + probe
-        # We want a generalized normal window (6dB-bandwidth = PARAM.bandwidth)
-        # (https://en.wikipedia.org/wiki/Window_function#Generalized_normal_window)
-        wc = 2 * np.pi * self.fc
-        wB = self.bandwidth * wc / 100
-        p = np.log(126) / np.log(2 * wc / wB)
-        probeSpectrum_sqr = lambda w: np.exp(- np.power(np.abs(w - wc) / (wB / 2 / np.power(np.log(2), 1 / p)), p))
-        # The frequency response is a pulse-echo (transmit + receive) response. A
-        # square root is thus required when calculating the pressure field:
-        probeSpectrum = lambda w: np.sqrt(probeSpectrum_sqr(w))
-        return probeSpectrum
-    
 # To maintain same notation as matlab
 def interp1(y, xNew, kind):
     if kind == 'spline':
@@ -270,3 +205,26 @@ def getDopplerColorMap():
 
 def applyDasMTX(M, IQ, imageShape):
     return (M @ IQ.flatten(order = 'F')).reshape(imageShape, order = 'F')
+
+
+# Param, and its nested XdcrParams/MediumParams/TxParams/RxParams sub-classes,
+# now live in getparam.py (alongside the getparam() factory that builds them).
+# They are re-exported here as utils.Param etc. for backward compatibility,
+# since most of this package still does `from . import utils` and references
+# utils.Param for type hints and isinstance checks. This is done lazily (PEP
+# 562 module __getattr__) rather than a top-level `from .getparam import
+# Param`, to avoid a circular import: getparam.py itself does `from . import
+# utils` to reach utils.isnumeric/eps/mysinc/fresnelint/dotdict.
+_PARAM_MODULE_ATTRS = ('Param', 'XdcrParams', 'MediumParams', 'TxParams', 'RxParams')
+
+def __getattr__(name):
+    if name in _PARAM_MODULE_ATTRS:
+        # Uses importlib (not `from . import getparam`) because pymust/__init__.py
+        # does `from pymust.getparam import getparam`, which rebinds the `getparam`
+        # attribute on the pymust package from the submodule to that function -
+        # importlib.import_module goes through sys.modules directly and isn't
+        # affected by that shadowing.
+        import importlib
+        _getparam_module = importlib.import_module('.getparam', __package__)
+        return getattr(_getparam_module, name)
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
