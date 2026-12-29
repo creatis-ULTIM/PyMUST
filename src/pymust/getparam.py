@@ -319,16 +319,36 @@ class Param(utils.dotdict):
         't0': ('rx', 't0'),
     }
 
+    # function-specific fields that have no nested equivalent
+    _EXTRA_FIELDS = frozenset({
+        'movie', 'gamma',                                     # mkmovie
+        'df',                                                 # set by pfield, pfield3
+        'winsize', 'overlap', 'iminc', 'subpix', 'ROI',       # sptrack
+        'TransposeDASMatrix', 'useVirtualSource',             # dasmtx, dasmtx3
+    })
+
     def __init__(self, *args, **kwargs):
-        dict.__init__(self, *args, **kwargs)
-        if not dict.__contains__(self, 'xdcr'):
-            dict.__setitem__(self, 'xdcr', XdcrParams())
-        if not dict.__contains__(self, 'medium'):
-            dict.__setitem__(self, 'medium', MediumParams())
-        if not dict.__contains__(self, 'tx'):
-            dict.__setitem__(self, 'tx', TxParams())
-        if not dict.__contains__(self, 'rx'):
-            dict.__setitem__(self, 'rx', RxParams())
+        super().__init__()
+        fields = dict(*args, **kwargs)
+
+        # Nested sub-structures: use the ones given, or create empty ones
+        self.xdcr = fields.pop('xdcr', XdcrParams())
+        self.medium = fields.pop('medium', MediumParams())
+        self.tx = fields.pop('tx', TxParams())
+        self.rx = fields.pop('rx', RxParams())
+
+        for name, value in fields.items():
+            if name in self._DEPRECATED_ATTRS:
+                # Old flat name, e.g. Param(c=1540): store it as param.medium.c
+                section, field = self._DEPRECATED_ATTRS[name]
+                warnings.warn(f'Param({name}=...) is deprecated; use param.{section}.{field} instead.',
+                              DeprecationWarning, stacklevel = 2)
+                setattr(self[section], field, value)
+            elif name in self._EXTRA_FIELDS:
+                self[name] = value
+            else:
+                warnings.warn(f'Param: unknown parameter {name!r}.', UserWarning, stacklevel = 2)
+                self[name] = value
 
     def __setattr__(self, name, value):
         # Route through the property descriptor (if any) so that deprecated
